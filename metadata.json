@@ -1,0 +1,8 @@
+{
+  "name": "MSGI One",
+  "description": "Connecting Generations. Creating Opportunities. Building Legacies. Official alumni networking, mentorship, career, and community platform for Meenakshi Sundararajan Group of Institutions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
