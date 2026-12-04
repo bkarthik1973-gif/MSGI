@@ -57,7 +57,9 @@ interface ToastMessage {
 
 interface AppContextValue {
   isAuthenticated: boolean;
+  isRestoringSession: boolean;
   showAuthOnboarding: boolean;
+  chatSessionExpired: boolean;
   currentUser: UserProfile;
   users: UserProfile[];
   mentors: UserProfile[];
@@ -214,49 +216,12 @@ const STORAGE_KEY = 'msgi_one_state_v1';
 const LEGACY_REMEMBERED_SESSION_KEY = 'msgi_one_remembered_session_v1';
 const REMEMBERED_IDENTIFIER_KEY = 'msgi_one_remembered_identifier_v1';
 
-interface DemoAccountRecord {
-  identifiers: string[];
-  passcode: string;
-  userId: string;
-  role: UserRole;
-  displayName: string;
-}
-
-const DEMO_AUTH_ACCOUNTS: DemoAccountRecord[] = [
-  {
-    identifiers: ['student@msgi.edu.in', 'student'],
-    passcode: 'Student@123',
-    userId: 'student-demo',
-    role: 'student',
-    displayName: 'MSGI Student',
-  },
-  {
-    identifiers: ['alumni@msgi.edu.in', 'alumni001@example.com', 'vikram.r@msgi.edu.in', 'alumni'],
-    passcode: 'Alumni@123',
-    userId: 'AL001',
-    role: 'alumni',
-    displayName: 'Vikram R',
-  },
-  {
-    identifiers: ['faculty@msgi.edu.in', 'staff001@example.com', 'rohit.iyer@msgi.edu.in', 'faculty'],
-    passcode: 'Faculty@123',
-    userId: 'ST001',
-    role: 'faculty',
-    displayName: 'Rohit Iyer',
-  },
-  {
-    identifiers: ['admin@msgi.edu.in', 'msgi.admin@msgi.edu.in'],
-    passcode: 'Admin@MSGI2026',
-    userId: 'admin-1',
-    role: 'admin',
-    displayName: 'MSGI Administrator',
-  },
-];
-
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // Mandatory login on every app entry — never auto-login or persist auth sessions across restarts
+  // Server-verified authentication state; restored cleanly across refreshes via HttpOnly session cookie
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [isRestoringSession, setIsRestoringSession] = useState<boolean>(true);
   const [showAuthOnboarding, setShowAuthOnboarding] = useState<boolean>(true);
+  const [chatSessionExpired, setChatSessionExpired] = useState<boolean>(false);
 
   const [users, setUsers] = useState<UserProfile[]>(INITIAL_USERS);
   const [mentors, setMentors] = useState<UserProfile[]>(INITIAL_MENTORS);
@@ -283,6 +248,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [chatConnectionState, setChatConnectionState] = useState<'connected' | 'connecting' | 'disconnected'>('disconnected');
 
   const chatTokenRef = useRef<string | null>(null);
+  const websocketSupportedRef = useRef<boolean>(false);
+  const sessionInitPromiseRef = useRef<Promise<string | null> | null>(null);
+  const sessionExpiredRef = useRef<boolean>(false);
   const wsRef = useRef<WebSocket | null>(null);
   const activeTabRef = useRef<MainTab>('home');
   const activeConvIdRef = useRef<string | null>(null);
@@ -439,6 +407,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const closeChatSession = useCallback(() => {
     chatTokenRef.current = null;
+    sessionInitPromiseRef.current = null;
+    websocketSupportedRef.current = false;
     if (wsRef.current) {
       try {
         wsRef.current.close(1000, 'Session ended');
@@ -448,6 +418,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       wsRef.current = null;
     }
     setChatConnectionState('disconnected');
+    sessionExpiredRef.current = false;
+    setChatSessionExpired(false);
     setConversations([]);
     setChatMessages([]);
     setActiveConversationId(null);
@@ -466,34 +438,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
-  const markConversationRead = useCallback(async (conversationId: string) => {
-    const token = chatTokenRef.current;
-    if (!token || !conversationId) return;
-
-    const uid = currentUserIdRef.current;
-    setChatMessages((prev) =>
-      prev.map((m) =>
-        m.conversationId === conversationId && m.receiverId === uid && m.readStatus !== 'read'
-          ? { ...m, readStatus: 'read' }
-          : m
-      )
-    );
-
-    try {
-      await fetch(`/api/chat/conversations/${encodeURIComponent(conversationId)}/read`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      });
-    } catch {
-      // ignore transient network errors
-    }
-  }, []);
-
   const connectChatWebSocket = useCallback(
     (token: string) => {
+      if (!websocketSupportedRef.current) {
+        setChatConnectionState('connected');
+        return;
+      }
       if (wsRef.current) {
         try {
           wsRef.current.close();
@@ -550,7 +500,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               activeTabRef.current === 'messages' &&
               activeConvIdRef.current === incomingMsg.conversationId
             ) {
-              void markConversationRead(incomingMsg.conversationId);
+              const activeTok = chatTokenRef.current;
+              if (activeTok) {
+                void fetch(`/api/chat/conversations/${encodeURIComponent(incomingMsg.conversationId)}/read`, {
+                  method: 'POST',
+                  credentials: 'include',
+                  headers: {
+                    Authorization: `Bearer ${activeTok}`,
+                    'Content-Type': 'application/json',
+                  },
+                }).catch(() => {});
+              }
             }
             return;
           }
@@ -574,9 +534,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (wsRef.current === ws) {
           setChatConnectionState('disconnected');
           wsRef.current = null;
-          if (isAuthenticatedRef.current && chatTokenRef.current === token) {
+          if (isAuthenticatedRef.current && chatTokenRef.current === token && websocketSupportedRef.current) {
             setTimeout(() => {
-              if (isAuthenticatedRef.current && chatTokenRef.current === token) {
+              if (isAuthenticatedRef.current && chatTokenRef.current === token && websocketSupportedRef.current) {
                 connectChatWebSocket(token);
               }
             }, 2500);
@@ -584,94 +544,313 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       };
     },
-    [markConversationRead]
+    []
   );
 
-  const initChatSession = useCallback(
-    async (userId: string) => {
-      try {
-        const sessionRes = await fetch('/api/chat/session', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userId }),
-        });
-        if (!sessionRes.ok) {
-          setChatConnectionState('disconnected');
-          return;
-        }
-        const sessionData = (await sessionRes.json()) as { token: string };
-        chatTokenRef.current = sessionData.token;
-
-        const convRes = await fetch('/api/chat/conversations', {
-          headers: { Authorization: `Bearer ${sessionData.token}` },
-        });
-        if (convRes.ok) {
-          const payload = (await convRes.json()) as {
-            conversations: Conversation[];
-            messages: Message[];
-            onlineUserIds: string[];
-          };
-          setConversations(payload.conversations || []);
-          setChatMessages(payload.messages || []);
-          setOnlineUserIds(payload.onlineUserIds || []);
-        }
-
-        connectChatWebSocket(sessionData.token);
-      } catch {
-        setChatConnectionState('disconnected');
+  const ensureChatSession = useCallback(
+    async (forceRefresh = false): Promise<string | null> => {
+      if (!forceRefresh && chatTokenRef.current) {
+        return chatTokenRef.current;
       }
+      if (forceRefresh) {
+        chatTokenRef.current = null;
+      }
+      if (sessionInitPromiseRef.current) {
+        return sessionInitPromiseRef.current;
+      }
+
+      const promise = (async (): Promise<string | null> => {
+        try {
+          const res = await fetch('/api/auth/session', {
+            method: 'GET',
+            credentials: 'include',
+          });
+          if (!res.ok) {
+            if (res.status === 401) {
+              chatTokenRef.current = null;
+              sessionExpiredRef.current = true;
+              setChatSessionExpired(true);
+              setChatConnectionState('disconnected');
+            }
+            return null;
+          }
+          const data = (await res.json()) as {
+            authenticated?: boolean;
+            userId?: string;
+            token?: string;
+            realtime?: { websocket?: boolean };
+          };
+          if (!data.authenticated || !data.token) {
+            sessionExpiredRef.current = true;
+            setChatSessionExpired(true);
+            return null;
+          }
+          chatTokenRef.current = data.token;
+          websocketSupportedRef.current = Boolean(data.realtime?.websocket);
+          sessionExpiredRef.current = false;
+          setChatSessionExpired(false);
+          if (data.userId && currentUserIdRef.current !== data.userId) {
+            currentUserIdRef.current = data.userId;
+            setCurrentUserId(data.userId);
+          }
+          if (websocketSupportedRef.current && !wsRef.current) {
+            connectChatWebSocket(data.token);
+          } else if (!websocketSupportedRef.current) {
+            setChatConnectionState('connected');
+          }
+          return data.token;
+        } catch {
+          return null;
+        } finally {
+          sessionInitPromiseRef.current = null;
+        }
+      })();
+
+      sessionInitPromiseRef.current = promise;
+      return promise;
     },
     [connectChatWebSocket]
   );
+
+  const syncConversations = useCallback(
+    async (tokenOverride?: string): Promise<boolean> => {
+      let token = tokenOverride || (await ensureChatSession());
+      if (!token) return false;
+
+      try {
+        let convRes = await fetch('/api/chat/conversations', {
+          credentials: 'include',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (convRes.status === 401) {
+          token = await ensureChatSession(true);
+          if (!token) return false;
+          convRes = await fetch('/api/chat/conversations', {
+            credentials: 'include',
+            headers: { Authorization: `Bearer ${token}` },
+          });
+        }
+        if (convRes.status === 401) {
+          sessionExpiredRef.current = true;
+          setChatSessionExpired(true);
+          return false;
+        }
+        if (!convRes.ok) return false;
+
+        const payload = (await convRes.json()) as {
+          conversations: Conversation[];
+          messages: Message[];
+          onlineUserIds: string[];
+        };
+        setConversations(payload.conversations || []);
+        setChatMessages(payload.messages || []);
+        setOnlineUserIds(payload.onlineUserIds || []);
+        sessionExpiredRef.current = false;
+        setChatSessionExpired(false);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [ensureChatSession]
+  );
+
+  const markConversationRead = useCallback(
+    async (conversationId: string) => {
+      if (!conversationId) return;
+      let token = await ensureChatSession();
+      if (!token) return;
+
+      const uid = currentUserIdRef.current;
+      setChatMessages((prev) =>
+        prev.map((m) =>
+          m.conversationId === conversationId && m.receiverId === uid && m.readStatus !== 'read'
+            ? { ...m, readStatus: 'read' }
+            : m
+        )
+      );
+
+      try {
+        let res = await fetch(`/api/chat/conversations/${encodeURIComponent(conversationId)}/read`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+        });
+        if (res.status === 401) {
+          token = await ensureChatSession(true);
+          if (token) {
+            res = await fetch(`/api/chat/conversations/${encodeURIComponent(conversationId)}/read`, {
+              method: 'POST',
+              credentials: 'include',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json',
+              },
+            });
+          }
+        }
+      } catch {
+        // ignore transient network errors
+      }
+    },
+    [ensureChatSession]
+  );
+
+  const initChatSession = useCallback(
+    async (token: string, websocketSupported: boolean) => {
+      chatTokenRef.current = token;
+      websocketSupportedRef.current = websocketSupported;
+      setChatSessionExpired(false);
+      await syncConversations(token);
+      if (websocketSupported) {
+        connectChatWebSocket(token);
+      } else {
+        setChatConnectionState('connected');
+      }
+    },
+    [connectChatWebSocket, syncConversations]
+  );
+
+  // Restore server-backed HttpOnly session across page refreshes
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/auth/session', {
+          method: 'GET',
+          credentials: 'include',
+        });
+        if (cancelled) return;
+        if (res.ok) {
+          const data = (await res.json()) as {
+            authenticated?: boolean;
+            userId?: string;
+            role?: UserRole;
+            token?: string;
+            realtime?: { websocket?: boolean };
+          };
+          if (data.authenticated && data.userId && data.token) {
+            currentUserIdRef.current = data.userId;
+            isAuthenticatedRef.current = true;
+            setCurrentUserId(data.userId);
+            setIsAuthenticated(true);
+            setShowAuthOnboarding(false);
+            setChatSessionExpired(false);
+            if (data.role === 'admin') {
+              setActiveTab('profile');
+              setProfileSubTab('admin');
+            }
+            try {
+              window.history.replaceState({ msgiAuthenticated: true }, '', window.location.pathname);
+            } catch {
+              // ignore history errors
+            }
+            await initChatSession(data.token, Boolean(data.realtime?.websocket));
+          }
+        }
+      } catch {
+        // Leave user on login screen if backend session check fails
+      } finally {
+        if (!cancelled) setIsRestoringSession(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initChatSession]);
+
+  // Keep conversations synced on Messages tab entry & via lightweight polling when WebSocket is unavailable (e.g. Vercel serverless)
+  useEffect(() => {
+    if (!isAuthenticated || chatSessionExpired) return;
+    if (activeTab === 'messages') {
+      void syncConversations();
+    }
+    const intervalMs = !websocketSupportedRef.current
+      ? activeTab === 'messages'
+        ? 4000
+        : 15000
+      : 30000;
+    const timer = window.setInterval(() => {
+      if (!websocketSupportedRef.current || activeTabRef.current === 'messages') {
+        void syncConversations();
+      }
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [isAuthenticated, activeTab, chatSessionExpired, syncConversations]);
 
   const authenticateWithCredentials = async (
     identifier: string,
     password: string,
     rememberMe: boolean
   ): Promise<{ ok: boolean; error?: string; role?: UserRole }> => {
-    await new Promise((resolve) => setTimeout(resolve, 450));
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier, password, rememberMe }),
+      });
 
-    const normalizedId = identifier.trim().toLowerCase();
-    const match = DEMO_AUTH_ACCOUNTS.find(
-      (acct) => acct.identifiers.includes(normalizedId) && acct.passcode === password
-    );
+      const payload = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        userId?: string;
+        role?: UserRole;
+        displayName?: string;
+        token?: string;
+        realtime?: { websocket?: boolean };
+        error?: string;
+      };
 
-    if (!match) {
+      if (!res.ok || !payload.ok || !payload.userId || !payload.token || !payload.role) {
+        return {
+          ok: false,
+          error:
+            payload.error ||
+            'Invalid username/email or password. Please check your credentials and try again.',
+        };
+      }
+
+      // Remember only the non-sensitive username/email input hint when requested; never store passwords or tokens in storage
+      try {
+        localStorage.removeItem(LEGACY_REMEMBERED_SESSION_KEY);
+        if (rememberMe) {
+          localStorage.setItem(REMEMBERED_IDENTIFIER_KEY, identifier.trim());
+        } else {
+          localStorage.removeItem(REMEMBERED_IDENTIFIER_KEY);
+        }
+      } catch {
+        // ignore storage errors
+      }
+
+      currentUserIdRef.current = payload.userId;
+      isAuthenticatedRef.current = true;
+      setCurrentUserId(payload.userId);
+      setIsAuthenticated(true);
+      setShowAuthOnboarding(false);
+      sessionExpiredRef.current = false;
+      setChatSessionExpired(false);
+      setInspectedUserId(null);
+      setNotificationsOpen(false);
+      setActiveTab(payload.role === 'admin' ? 'profile' : 'home');
+      setProfileSubTab(payload.role === 'admin' ? 'admin' : 'overview');
+      void initChatSession(payload.token, Boolean(payload.realtime?.websocket));
+      try {
+        window.history.pushState({ msgiAuthenticated: true }, '', window.location.pathname);
+      } catch {
+        // ignore history errors
+      }
+      showToast(`Welcome back, ${payload.displayName || 'MSGI Member'}`);
+      return { ok: true, role: payload.role };
+    } catch {
       return {
         ok: false,
-        error: 'Invalid username/email or password. Please check your credentials and try again.',
+        error: 'Unable to reach the authentication server. Please try again shortly.',
       };
     }
-
-    // Remember only the non-sensitive username/email input hint when requested; never persist an authenticated session
-    try {
-      localStorage.removeItem(LEGACY_REMEMBERED_SESSION_KEY);
-      if (rememberMe) {
-        localStorage.setItem(REMEMBERED_IDENTIFIER_KEY, identifier.trim());
-      } else {
-        localStorage.removeItem(REMEMBERED_IDENTIFIER_KEY);
-      }
-    } catch {
-      // ignore storage errors
-    }
-
-    currentUserIdRef.current = match.userId;
-    isAuthenticatedRef.current = true;
-    setCurrentUserId(match.userId);
-    setIsAuthenticated(true);
-    setShowAuthOnboarding(false);
-    setInspectedUserId(null);
-    setNotificationsOpen(false);
-    setActiveTab(match.role === 'admin' ? 'profile' : 'home');
-    setProfileSubTab(match.role === 'admin' ? 'admin' : 'overview');
-    void initChatSession(match.userId);
-    try {
-      window.history.pushState({ msgiAuthenticated: true }, '', window.location.pathname);
-    } catch {
-      // ignore history errors
-    }
-    showToast(`Welcome back, ${match.displayName}`);
-    return { ok: true, role: match.role };
   };
 
   const completeOnboardingUser = (newProfile: Partial<UserProfile> & { role: UserRole; fullName: string }) => {
@@ -740,6 +919,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const logoutToAuth = () => {
+    void fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+    }).catch(() => {});
     try {
       localStorage.removeItem(LEGACY_REMEMBERED_SESSION_KEY);
       window.history.replaceState({ msgiAuthenticated: false }, '', window.location.pathname);
@@ -763,6 +946,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (patch.privacy && typeof patch.privacy.allowDirectMessages === 'boolean' && chatTokenRef.current) {
       void fetch('/api/chat/privacy', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           Authorization: `Bearer ${chatTokenRef.current}`,
           'Content-Type': 'application/json',
@@ -810,25 +994,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const openChatWithUser = async (peerId: string) => {
-    const token = chatTokenRef.current;
-    if (!token) {
-      showToast('Messaging service requires an active sign-in session', 'warning');
-      return;
-    }
     if (peerId === currentUser.id) {
       showToast('You cannot open a direct chat with your own account', 'info');
       return;
     }
 
+    let token = await ensureChatSession();
+    if (!token) {
+      showToast(
+        sessionExpiredRef.current
+          ? 'Your sign-in session has expired. Please sign in again.'
+          : 'Unable to reach the messaging service right now. Please try again.',
+        'warning'
+      );
+      return;
+    }
+
     try {
-      const res = await fetch('/api/chat/conversations', {
+      let res = await fetch('/api/chat/conversations', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ participantId: peerId }),
       });
+
+      if (res.status === 401) {
+        token = await ensureChatSession(true);
+        if (token) {
+          res = await fetch('/api/chat/conversations', {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ participantId: peerId }),
+          });
+        }
+      }
+
+      if (res.status === 401) {
+        setChatSessionExpired(true);
+        showToast('Your sign-in session has expired. Please sign in again.', 'warning');
+        return;
+      }
 
       const payload = (await res.json()) as {
         conversation?: Conversation;
@@ -878,15 +1090,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const trimmed = content.trim();
     if (!trimmed) return { ok: false, error: 'Message content cannot be empty.' };
 
-    const token = chatTokenRef.current;
+    let token = await ensureChatSession();
     if (!token) {
-      showToast('Messaging session is not connected', 'warning');
-      return { ok: false, error: 'Messaging session is not connected' };
+      const errText = sessionExpiredRef.current
+        ? 'Your sign-in session has expired. Please sign in again.'
+        : 'Unable to reach the messaging service right now. Please try again.';
+      showToast(errText, 'warning');
+      return { ok: false, error: errText };
     }
 
     try {
-      const res = await fetch('/api/chat/messages', {
+      let res = await fetch('/api/chat/messages', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
@@ -898,6 +1114,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           content: trimmed,
         }),
       });
+
+      if (res.status === 401) {
+        token = await ensureChatSession(true);
+        if (token) {
+          res = await fetch('/api/chat/messages', {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              conversationId,
+              receiverId,
+              senderId: currentUser.id,
+              content: trimmed,
+            }),
+          });
+        }
+      }
+
+      if (res.status === 401) {
+        setChatSessionExpired(true);
+        const errText = 'Your sign-in session has expired. Please sign in again.';
+        showToast(errText, 'warning');
+        return { ok: false, error: errText };
+      }
 
       const payload = (await res.json()) as {
         conversation?: Conversation;
@@ -1293,26 +1536,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     description: string,
     category: Question['category']
   ) => {
-    let token = chatTokenRef.current;
-    if (!token) {
-      try {
-        const sessionRes = await fetch('/api/chat/session', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userId: currentUser.id }),
-        });
-        if (sessionRes.ok) {
-          const sessionJson = (await sessionRes.json()) as { token?: string };
-          if (sessionJson.token) {
-            token = sessionJson.token;
-            chatTokenRef.current = token;
-          }
-        }
-      } catch {
-        // handled below
-      }
-    }
-
+    const token = await ensureChatSession();
     if (!token) {
       return {
         ok: false,
@@ -1335,6 +1559,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const res = await fetch('/api/qa/recommend', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
@@ -1656,7 +1881,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setNotifications(INITIAL_NOTIFICATIONS);
     setAnnouncements(INITIAL_ANNOUNCEMENTS);
     setReportedContent(INITIAL_REPORTED_CONTENT);
-    void initChatSession(currentUser.id);
+    void syncConversations();
     showToast('Demo state restored to initial MSGI dataset');
   };
 
@@ -1664,7 +1889,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     <AppContext.Provider
       value={{
         isAuthenticated,
+        isRestoringSession,
         showAuthOnboarding,
+        chatSessionExpired,
         currentUser,
         users,
         mentors,

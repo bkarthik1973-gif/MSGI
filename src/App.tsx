@@ -17,7 +17,18 @@ import { NotificationsDrawer } from './components/notifications/NotificationsDra
 import { ToastBanner } from './components/ui/Shared';
 
 const AppContent: React.FC = () => {
-  const { isAuthenticated, showAuthOnboarding, activeTab, toast } = useApp();
+  const { isAuthenticated, isRestoringSession, showAuthOnboarding, activeTab, toast } = useApp();
+
+  if (isRestoringSession) {
+    return (
+      <div className="min-h-screen bg-[#F6F8FB] flex items-center justify-center">
+        <div className="text-center space-y-2">
+          <div className="w-8 h-8 border-2 border-[#0B1F3A] border-t-transparent rounded-full animate-spin mx-auto" />
+          <p className="text-xs font-medium text-slate-500">Loading MSGI One...</p>
+        </div>
+      </div>
+    );
+  }
 
   if (!isAuthenticated || showAuthOnboarding) {
     return (

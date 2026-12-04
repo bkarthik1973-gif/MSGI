@@ -98,6 +98,8 @@ export const MessagesView: React.FC = () => {
     activeConversationId,
     setActiveConversationId,
     onlineUserIds,
+    chatSessionExpired,
+    logoutToAuth,
     openChatWithUser,
     sendChatMessage,
     markConversationRead,
@@ -433,6 +435,27 @@ export const MessagesView: React.FC = () => {
           </p>
         </div>
       </div>
+
+      {chatSessionExpired && (
+        <div
+          role="alert"
+          className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2.5 text-xs text-amber-900">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              Your messaging sign-in session has expired. Please sign in again to continue sending and receiving messages.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={logoutToAuth}
+            className="px-3 py-1.5 bg-[#0B1F3A] hover:bg-[#132f57] text-white text-xs font-semibold rounded-lg shrink-0 transition-colors"
+          >
+            Sign In Again
+          </button>
+        </div>
+      )}
 
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden flex h-[calc(100vh-14.5rem)] lg:h-[calc(100vh-10.5rem)] min-h-[520px] relative">
         {/* LEFT PANEL: Conversations & People Directory */}
