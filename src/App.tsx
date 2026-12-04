@@ -11,6 +11,7 @@ import { DiscoverHub } from './components/discover/DiscoverHub';
 import { OpportunityHub } from './components/opportunities/OpportunityHub';
 import { CommunityHub } from './components/community/CommunityHub';
 import { ProfileView } from './components/profile/ProfileView';
+import { MessagesView } from './components/chat/MessagesView';
 import { AlumniProfileModal } from './components/profile/AlumniProfileModal';
 import { NotificationsDrawer } from './components/notifications/NotificationsDrawer';
 import { ToastBanner } from './components/ui/Shared';
@@ -34,6 +35,7 @@ const AppContent: React.FC = () => {
         {activeTab === 'discover' && <DiscoverHub />}
         {activeTab === 'opportunities' && <OpportunityHub />}
         {activeTab === 'community' && <CommunityHub />}
+        {activeTab === 'messages' && <MessagesView />}
         {activeTab === 'profile' && <ProfileView />}
       </Layout>
 

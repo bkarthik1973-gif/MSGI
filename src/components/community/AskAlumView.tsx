@@ -1,15 +1,20 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertCircle,
+  ArrowLeft,
   Bell,
   CheckCircle2,
   HelpCircle,
+  Loader2,
   MessageSquare,
   Plus,
   Search,
+  Sparkles,
   ThumbsUp,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { Question, QuestionCategory } from '../../types';
+import { getUserBatchLabel, getVisibleFieldsForViewer } from '../../utils/alumniFilter';
 import { Avatar, EmptyState, ModalSheet } from '../ui/Shared';
 
 const Q_CATEGORIES: QuestionCategory[] = [
@@ -31,6 +36,7 @@ export const AskAlumView: React.FC = () => {
     users,
     currentUser,
     postQuestion,
+    recommendAskAlumAnswers,
     postAnswer,
     toggleUpvoteAnswer,
     toggleMarkHelpfulAnswer,
@@ -44,11 +50,23 @@ export const AskAlumView: React.FC = () => {
   const [selectedQuestionId, setSelectedQuestionId] = useState<string | null>(null);
   const [askOpen, setAskOpen] = useState(false);
 
-  // Ask Form
+  // Ask Form & AI Recommendation Flow
   const [qTitle, setQTitle] = useState('');
   const [qDesc, setQDesc] = useState('');
   const [qCat, setQCat] = useState<QuestionCategory>('Career Guidance');
   const [qAnon, setQAnon] = useState(false);
+  const [askValidationError, setAskValidationError] = useState<string | null>(null);
+  const [askStep, setAskStep] = useState<'compose' | 'recommendations'>('compose');
+  const [isAnalyzingQuestion, setIsAnalyzingQuestion] = useState(false);
+  const [aiAnalysis, setAiAnalysis] = useState<{
+    topic: string;
+    intent: string;
+    keywords: string[];
+  } | null>(null);
+  const [aiMatches, setAiMatches] = useState<
+    Array<{ questionId: string; relevanceScore: number; matchReason: string }>
+  >([]);
+  const [aiError, setAiError] = useState<string | null>(null);
 
   // Answer Form
   const [ansBody, setAnsBody] = useState('');
@@ -84,13 +102,75 @@ export const AskAlumView: React.FC = () => {
     [questions, selectedQuestionId]
   );
 
-  const handleAsk = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!qTitle.trim()) return;
-    postQuestion(qTitle, qDesc, qCat, qAnon);
+  const resetAskModal = () => {
     setQTitle('');
     setQDesc('');
     setQAnon(false);
+    setAskValidationError(null);
+    setAskStep('compose');
+    setIsAnalyzingQuestion(false);
+    setAiAnalysis(null);
+    setAiMatches([]);
+    setAiError(null);
+  };
+
+  // Resolve AI-matched IDs strictly against real stored questions & alumni answers
+  const resolvedRecommendations = useMemo(() => {
+    return aiMatches
+      .map((match) => {
+        const question = questions.find(
+          (q) => q.id === match.questionId && q.answers.length > 0
+        );
+        if (!question) return null;
+        return {
+          ...match,
+          question,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+  }, [aiMatches, questions]);
+
+  const handleAnalyzeBeforePublish = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedTitle = qTitle.trim();
+    const trimmedDesc = qDesc.trim();
+
+    if (trimmedTitle.length < 5) {
+      setAskValidationError('Please enter a clear question title (at least 5 characters).');
+      return;
+    }
+    if (trimmedDesc.length < 5) {
+      setAskValidationError('Please include a brief description or context for your question.');
+      return;
+    }
+
+    setAskValidationError(null);
+    setIsAnalyzingQuestion(true);
+    setAiError(null);
+    setAiAnalysis(null);
+    setAiMatches([]);
+
+    const result = await recommendAskAlumAnswers(trimmedTitle, trimmedDesc, qCat);
+
+    setIsAnalyzingQuestion(false);
+    setAskStep('recommendations');
+
+    if (!result.ok) {
+      setAiError(
+        result.error ||
+          'AI recommendation service is unavailable right now. You can still submit your question to the alumni community.'
+      );
+      return;
+    }
+
+    setAiAnalysis(result.analysis || null);
+    setAiMatches(result.recommendations || []);
+  };
+
+  const handleConfirmPublishQuestion = () => {
+    if (!qTitle.trim()) return;
+    postQuestion(qTitle, qDesc, qCat, qAnon);
+    resetAskModal();
     setAskOpen(false);
   };
 
@@ -106,7 +186,10 @@ export const AskAlumView: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => setAskOpen(true)}
+          onClick={() => {
+            resetAskModal();
+            setAskOpen(true);
+          }}
           className="px-4 py-2.5 bg-[#0D9488] text-white text-xs font-semibold rounded-xl hover:bg-[#0f766e] flex items-center gap-1.5 self-start shrink-0"
         >
           <Plus className="w-4 h-4" />
@@ -400,77 +483,309 @@ export const AskAlumView: React.FC = () => {
         )}
       </ModalSheet>
 
-      {/* Ask Question Modal */}
+      {/* Ask Question & AI Answer Recommendation Modal */}
       <ModalSheet
         open={askOpen}
-        onClose={() => setAskOpen(false)}
-        title="Ask MSGI Alumni"
-        subtitle="Get career, technical, and higher-studies guidance from verified graduates"
+        onClose={() => {
+          setAskOpen(false);
+          resetAskModal();
+        }}
+        title={
+          askStep === 'compose'
+            ? 'Ask MSGI Alumni'
+            : 'Previously Answered Alumni Recommendations'
+        }
+        subtitle={
+          askStep === 'compose'
+            ? 'Get career, technical, and higher-studies guidance from verified graduates'
+            : 'AI semantic check across previously answered Ask an Alum threads'
+        }
+        maxWidth="max-w-2xl"
       >
-        <form onSubmit={handleAsk} className="space-y-3.5">
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Category</label>
-            <select
-              value={qCat}
-              onChange={(e) => setQCat(e.target.value as QuestionCategory)}
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl bg-white"
-            >
-              {Q_CATEGORIES.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Question Title</label>
-            <input
-              type="text"
-              required
-              value={qTitle}
-              onChange={(e) => setQTitle(e.target.value)}
-              placeholder="e.g., How to prepare for TCS or Google technical rounds?"
-              className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              Context &amp; Details
+        {askStep === 'compose' ? (
+          <form onSubmit={handleAnalyzeBeforePublish} noValidate className="space-y-3.5">
+            {askValidationError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-start gap-2"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{askValidationError}</span>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Category</label>
+              <select
+                value={qCat}
+                onChange={(e) => setQCat(e.target.value as QuestionCategory)}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl bg-white"
+              >
+                {Q_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Question Title
+              </label>
+              <input
+                type="text"
+                required
+                value={qTitle}
+                onChange={(e) => {
+                  setQTitle(e.target.value);
+                  if (askValidationError) setAskValidationError(null);
+                }}
+                placeholder="e.g., How to prepare for TCS or Google technical rounds?"
+                className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Context &amp; Details
+              </label>
+              <textarea
+                required
+                rows={3}
+                value={qDesc}
+                onChange={(e) => {
+                  setQDesc(e.target.value);
+                  if (askValidationError) setAskValidationError(null);
+                }}
+                placeholder="Include your current skills, year, or specific dilemma..."
+                className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl"
+              />
+            </div>
+            <label className="flex items-center gap-2 text-xs text-slate-700">
+              <input
+                type="checkbox"
+                checked={qAnon}
+                onChange={(e) => setQAnon(e.target.checked)}
+                className="accent-[#0D9488]"
+              />
+              <span>Post question anonymously (hide my name publicly)</span>
             </label>
-            <textarea
-              required
-              rows={3}
-              value={qDesc}
-              onChange={(e) => setQDesc(e.target.value)}
-              placeholder="Include your current skills, year, or specific dilemma..."
-              className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl"
-            />
+
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-[11px] text-slate-600 flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[#0D9488] shrink-0" />
+              <span>
+                Submitting runs AI semantic analysis to check for relevant previously answered alumni responses before publishing.
+              </span>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={isAnalyzingQuestion}
+                onClick={() => {
+                  setAskOpen(false);
+                  resetAskModal();
+                }}
+                className="px-4 py-2 text-xs bg-slate-100 text-slate-700 rounded-xl disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isAnalyzingQuestion}
+                className="px-4 py-2 text-xs font-semibold bg-[#0D9488] hover:bg-[#0f766e] text-white rounded-xl inline-flex items-center gap-1.5 disabled:opacity-70"
+              >
+                {isAnalyzingQuestion ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Analyzing Question...</span>
+                  </>
+                ) : (
+                  <span>Submit &amp; Check Answers</span>
+                )}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="space-y-4">
+            {/* Drafted Question Preview */}
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+              <p className="text-[11px] font-semibold text-[#0D9488]">{qCat}</p>
+              <p className="font-display font-bold text-sm text-[#0B1F3A] mt-0.5">{qTitle}</p>
+              <p className="text-xs text-slate-600 mt-1">{qDesc}</p>
+            </div>
+
+            {/* AI Question Analysis Summary */}
+            {aiAnalysis && (
+              <div className="bg-[#0B1F3A]/[0.03] border border-slate-200 rounded-xl p-3.5 space-y-1.5 text-xs">
+                <div className="flex items-center gap-1.5 font-semibold text-[#0B1F3A]">
+                  <Sparkles className="w-3.5 h-3.5 text-[#0D9488]" />
+                  <span>AI Question Analysis</span>
+                </div>
+                <p className="text-slate-700">
+                  <span className="font-medium text-slate-900">Topic:</span> {aiAnalysis.topic}
+                </p>
+                <p className="text-slate-600">
+                  <span className="font-medium text-slate-900">Intent:</span> {aiAnalysis.intent}
+                </p>
+                {aiAnalysis.keywords.length > 0 && (
+                  <p className="text-[11px] text-slate-500">
+                    Keywords: {aiAnalysis.keywords.join(' · ')}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* AI Service Unavailable / Error Notice */}
+            {aiError && (
+              <div
+                role="alert"
+                className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2"
+              >
+                <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold">AI Answer Recommendation Unavailable</p>
+                  <p className="mt-0.5 text-amber-800">{aiError}</p>
+                </div>
+              </div>
+            )}
+
+            {/* Recommended Previously Answered Alumni Threads */}
+            {!aiError && resolvedRecommendations.length === 0 ? (
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 text-center space-y-1.5">
+                <HelpCircle className="w-6 h-6 mx-auto text-slate-400" />
+                <p className="text-xs font-medium text-[#0B1F3A]">
+                  No relevant previous answers found. You can submit your question to the alumni community.
+                </p>
+              </div>
+            ) : null}
+
+            {resolvedRecommendations.length > 0 && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="font-display font-bold text-xs sm:text-sm text-[#0B1F3A]">
+                    Previously Answered Alumni Responses ({resolvedRecommendations.length})
+                  </h4>
+                  <span className="text-[11px] text-slate-500">
+                    Original alumni records
+                  </span>
+                </div>
+
+                <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
+                  {resolvedRecommendations.map(({ question, relevanceScore, matchReason }) => (
+                    <div
+                      key={question.id}
+                      className="border border-slate-200 rounded-xl p-4 bg-white space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <span className="text-[11px] font-medium text-[#0D9488]">
+                            {question.category}
+                          </span>
+                          <p className="font-display font-bold text-sm text-[#0B1F3A] mt-0.5">
+                            {question.title}
+                          </p>
+                        </div>
+                        <span className="px-2.5 py-1 rounded-lg bg-[#0D9488]/10 text-[#0D9488] text-[11px] font-bold shrink-0 tabular-nums">
+                          {relevanceScore}% Match
+                        </span>
+                      </div>
+
+                      <p className="text-[11px] text-slate-500 bg-slate-50 rounded-lg px-2.5 py-1.5">
+                        Semantic match: {matchReason}
+                      </p>
+
+                      {question.answers.map((ans) => {
+                        const ansAuthor = users.find((u) => u.id === ans.authorId);
+                        const visible = ansAuthor
+                          ? getVisibleFieldsForViewer(ansAuthor, currentUser.role, currentUser.id)
+                          : null;
+                        const batchLabel = ansAuthor ? getUserBatchLabel(ansAuthor) : '';
+
+                        return (
+                          <div
+                            key={ans.id}
+                            className="border-t border-slate-100 pt-2.5 space-y-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (ansAuthor) {
+                                    setAskOpen(false);
+                                    resetAskModal();
+                                    setInspectedUserId(ansAuthor.id);
+                                  }
+                                }}
+                                className="flex items-center gap-2 text-left min-w-0 hover:opacity-85"
+                              >
+                                {ansAuthor && <Avatar user={ansAuthor} size="sm" showVerified />}
+                                <div className="min-w-0">
+                                  <p className="text-xs font-semibold text-[#0B1F3A] truncate">
+                                    {ansAuthor?.fullName || 'MSGI Alumnus'}
+                                  </p>
+                                  {ansAuthor && visible && (
+                                    <p className="text-[11px] text-slate-500 truncate">
+                                      {[
+                                        visible.designation || ansAuthor.jobRole,
+                                        visible.canSeeCompany ? visible.company : 'Company private',
+                                        ansAuthor.department,
+                                        batchLabel ? `Batch ${batchLabel}` : '',
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' · ')}
+                                    </p>
+                                  )}
+                                </div>
+                              </button>
+                              <span className="text-[11px] text-slate-400 shrink-0 tabular-nums">
+                                {ans.helpfulVotes} votes
+                              </span>
+                            </div>
+
+                            <p className="text-xs text-slate-700 leading-relaxed bg-slate-50/70 rounded-xl p-2.5">
+                              {ans.body}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setAskStep('compose')}
+                className="px-3.5 py-2 text-xs font-medium bg-slate-100 text-slate-700 rounded-xl inline-flex items-center gap-1.5"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Edit Question</span>
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAskOpen(false);
+                    resetAskModal();
+                  }}
+                  className="px-3.5 py-2 text-xs text-slate-600 rounded-xl hover:bg-slate-100"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmPublishQuestion}
+                  className="px-4 py-2 text-xs font-semibold bg-[#0B1F3A] hover:bg-[#132f57] text-white rounded-xl"
+                >
+                  Submit Question to Alumni Community
+                </button>
+              </div>
+            </div>
           </div>
-          <label className="flex items-center gap-2 text-xs text-slate-700">
-            <input
-              type="checkbox"
-              checked={qAnon}
-              onChange={(e) => setQAnon(e.target.checked)}
-              className="accent-[#0D9488]"
-            />
-            <span>Post question anonymously (hide my name publicly)</span>
-          </label>
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setAskOpen(false)}
-              className="px-4 py-2 text-xs bg-slate-100 text-slate-700 rounded-xl"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="px-4 py-2 text-xs font-semibold bg-[#0D9488] text-white rounded-xl"
-            >
-              Publish Question
-            </button>
-          </div>
-        </form>
+        )}
       </ModalSheet>
     </div>
   );

@@ -114,7 +114,7 @@ export const HomeDashboard: React.FC = () => {
   };
 
   const quickActions = [
-    { label: 'Smart AI Match', sub: 'Personalized alumni', icon: <Sparkles className="w-5 h-5" />, onClick: () => navigateTo('discover', 'match') },
+    { label: 'Smart Match', sub: 'Personalized alumni', icon: <Sparkles className="w-5 h-5" />, onClick: () => navigateTo('discover', 'match') },
     { label: 'Opportunity Hub', sub: `${opportunities.length} active roles`, icon: <Briefcase className="w-5 h-5" />, onClick: () => navigateTo('opportunities') },
     { label: 'Memory Lane', sub: `${memories.length} batch stories`, icon: <Heart className="w-5 h-5" />, onClick: () => navigateTo('community', 'memories') },
     { label: 'Events & Reunions', sub: `${upcomingEvents.length} upcoming`, icon: <Calendar className="w-5 h-5" />, onClick: () => navigateTo('community', 'events') },
@@ -149,7 +149,7 @@ export const HomeDashboard: React.FC = () => {
               </h1>
               <p className="text-sm text-slate-300 mt-1 max-w-2xl">
                 {currentUser.role === 'student' &&
-                  'Explore AI-matched alumni mentors, live internship referrals, and collaborative projects tailored to your goals.'}
+                  'Explore Smart Match alumni mentors, live internship referrals, and collaborative projects tailored to your goals.'}
                 {currentUser.role === 'alumni' &&
                   'Give back to MSGI by mentoring juniors, posting referrals, launching projects, and reconnecting with your batch.'}
                 {currentUser.role === 'faculty' &&

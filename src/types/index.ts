@@ -441,7 +441,26 @@ export interface DirectMessage {
   timestamp: string;
 }
 
-export type MainTab = 'home' | 'discover' | 'opportunities' | 'community' | 'profile';
+export type MessageReadStatus = 'sent' | 'delivered' | 'read';
+
+export interface Conversation {
+  id: string;
+  participantIds: string[];
+  createdAt: string;
+  lastMessageAt: string;
+}
+
+export interface Message {
+  id: string;
+  conversationId: string;
+  senderId: string;
+  receiverId: string;
+  content: string;
+  sentAt: string;
+  readStatus: MessageReadStatus;
+}
+
+export type MainTab = 'home' | 'discover' | 'opportunities' | 'community' | 'messages' | 'profile';
 
 export interface SmartMatchPreferences {
   careerGoal: string;

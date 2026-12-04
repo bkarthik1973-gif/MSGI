@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Briefcase,
   Building2,
   ExternalLink,
@@ -8,9 +9,11 @@ import {
   MapPin,
   MessageSquare,
   Send,
+  ShieldAlert,
   ShieldCheck,
   UserCheck,
   UserPlus,
+  X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
@@ -35,17 +38,29 @@ export const AlumniProfileModal: React.FC = () => {
     sendConnectionRequest,
     respondConnectionRequest,
     sendMessage,
+    openChatWithUser,
     requestMentorship,
     reportContent,
     navigateTo,
   } = useApp();
 
   const [msgText, setMsgText] = useState('');
+  const [msgSafetyAlert, setMsgSafetyAlert] = useState<{
+    decision: 'WARNING' | 'BLOCKED';
+    title: string;
+    message: string;
+  } | null>(null);
+  const [isSendingMsg, setIsSendingMsg] = useState(false);
   const [showMentorForm, setShowMentorForm] = useState(false);
   const [mentorTopic, setMentorTopic] = useState('');
   const [mentorReason, setMentorReason] = useState('');
   const [mentorDay, setMentorDay] = useState('Saturday');
   const [mentorSlot, setMentorSlot] = useState('06:30 PM IST');
+
+  useEffect(() => {
+    setMsgSafetyAlert(null);
+    setMsgText('');
+  }, [inspectedUserId]);
 
   const user = useMemo(
     () =>
@@ -83,11 +98,18 @@ export const AlumniProfileModal: React.FC = () => {
       (m.fromId === user.id && m.toId === currentUser.id)
   );
 
-  const handleSendMsg = (e: React.FormEvent) => {
+  const handleSendMsg = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!msgText.trim()) return;
-    sendMessage(user.id, msgText);
-    setMsgText('');
+    if (!msgText.trim() || isSendingMsg) return;
+    setIsSendingMsg(true);
+    const result = await sendMessage(user.id, msgText);
+    setIsSendingMsg(false);
+    if (result.ok) {
+      setMsgSafetyAlert(null);
+      setMsgText('');
+    } else if (result.safety) {
+      setMsgSafetyAlert(result.safety);
+    }
   };
 
   const handleMentorBook = (e: React.FormEvent) => {
@@ -410,10 +432,19 @@ export const AlumniProfileModal: React.FC = () => {
           user.dataSharingConsent !== false &&
           user.profileVisibility !== 'Limited' && (
           <div className="border-t border-slate-100 pt-4">
-            <h4 className="font-display font-semibold text-sm text-[#0B1F3A] mb-2 flex items-center gap-1.5">
-              <MessageSquare className="w-4 h-4 text-[#0D9488]" />
-              <span>Direct Message</span>
-            </h4>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <h4 className="font-display font-semibold text-sm text-[#0B1F3A] flex items-center gap-1.5">
+                <MessageSquare className="w-4 h-4 text-[#0D9488]" />
+                <span>Direct Message</span>
+              </h4>
+              <button
+                type="button"
+                onClick={() => void openChatWithUser(user.id)}
+                className="text-xs font-medium text-[#0D9488] hover:underline"
+              >
+                Open in Messages
+              </button>
+            </div>
             {thread.length > 0 && (
               <div className="bg-slate-50 rounded-xl p-3 mb-2.5 max-h-36 overflow-y-auto space-y-2">
                 {thread.map((m) => (
@@ -431,6 +462,36 @@ export const AlumniProfileModal: React.FC = () => {
                 ))}
               </div>
             )}
+            {msgSafetyAlert && (
+              <div
+                role="alert"
+                className={`mb-2.5 px-3 py-2.5 rounded-xl border flex items-start justify-between gap-2 text-xs ${
+                  msgSafetyAlert.decision === 'BLOCKED'
+                    ? 'bg-red-50 border-red-200 text-red-900'
+                    : 'bg-amber-50 border-amber-200 text-amber-900'
+                }`}
+              >
+                <div className="flex items-start gap-2">
+                  {msgSafetyAlert.decision === 'BLOCKED' ? (
+                    <ShieldAlert className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  )}
+                  <div>
+                    <p className="font-bold">{msgSafetyAlert.title}</p>
+                    <p className="mt-0.5">{msgSafetyAlert.message}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMsgSafetyAlert(null)}
+                  aria-label="Dismiss safety notice"
+                  className="p-0.5 rounded hover:bg-black/5 shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
             <form onSubmit={handleSendMsg} className="flex gap-2">
               <input
                 type="text"
@@ -441,7 +502,8 @@ export const AlumniProfileModal: React.FC = () => {
               />
               <button
                 type="submit"
-                className="px-3.5 py-2 bg-[#0D9488] text-white text-xs font-medium rounded-xl hover:bg-[#0f766e] flex items-center gap-1"
+                disabled={!msgText.trim() || isSendingMsg}
+                className="px-3.5 py-2 bg-[#0D9488] disabled:opacity-50 text-white text-xs font-medium rounded-xl hover:bg-[#0f766e] flex items-center gap-1"
               >
                 <Send className="w-3.5 h-3.5" />
                 <span>Send</span>

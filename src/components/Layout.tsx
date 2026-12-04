@@ -6,6 +6,7 @@ import {
   Globe2,
   Home,
   LogOut,
+  MessageSquare,
   Search,
   Shield,
   User,
@@ -26,15 +27,17 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     discoverSubTab,
     communitySubTab,
     profileSubTab,
+    unreadMessageCount,
   } = useApp();
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 
-  const navItems: Array<{ id: MainTab; label: string; icon: React.ReactNode }> = [
+  const navItems: Array<{ id: MainTab; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'home', label: 'Home', icon: <Home className="w-5 h-5" /> },
     { id: 'discover', label: 'Discover', icon: <Compass className="w-5 h-5" /> },
     { id: 'opportunities', label: 'Opportunities', icon: <Briefcase className="w-5 h-5" /> },
     { id: 'community', label: 'Community', icon: <Users className="w-5 h-5" /> },
+    { id: 'messages', label: 'Messages', icon: <MessageSquare className="w-5 h-5" />, badge: unreadMessageCount },
     { id: 'profile', label: 'Profile', icon: <User className="w-5 h-5" /> },
   ];
 
@@ -67,7 +70,16 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 }`}
               >
                 {item.icon}
-                <span>{item.label}</span>
+                <span className="flex-1 text-left">{item.label}</span>
+                {typeof item.badge === 'number' && item.badge > 0 && (
+                  <span
+                    className={`min-w-[20px] h-[20px] px-1.5 text-[10px] font-bold rounded-full flex items-center justify-center tabular-nums ${
+                      active ? 'bg-[#0D9488] text-white' : 'bg-[#0D9488]/15 text-[#0D9488]'
+                    }`}
+                  >
+                    {item.badge > 99 ? '99+' : item.badge}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -77,7 +89,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           </div>
           <div className="space-y-0.5 text-xs">
             {[
-              { label: 'Smart AI Match', tab: 'discover' as MainTab, sub: 'match', active: activeTab === 'discover' && discoverSubTab === 'match' },
+              { label: 'Smart Match', tab: 'discover' as MainTab, sub: 'match', active: activeTab === 'discover' && discoverSubTab === 'match' },
               { label: 'Opportunity Hub', tab: 'opportunities' as MainTab, sub: undefined, active: activeTab === 'opportunities' },
               { label: 'Memory Lane', tab: 'community' as MainTab, sub: 'memories', active: activeTab === 'community' && communitySubTab === 'memories' },
               { label: 'Reunions & Events', tab: 'community' as MainTab, sub: 'events', active: activeTab === 'community' && communitySubTab === 'events' },
@@ -156,6 +168,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 ? 'Opportunity Hub'
                 : activeTab === 'community'
                 ? 'MSGI Community'
+                : activeTab === 'messages'
+                ? 'Direct Messages'
                 : 'Profile & Network'}
             </span>
             <span aria-hidden="true" className="text-slate-300">/</span>
@@ -217,10 +231,10 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         </main>
       </div>
 
-      {/* Fixed Mobile Bottom Navigation Bar (5 Tabs: Home, Discover, Opportunities, Community, Profile) */}
+      {/* Fixed Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Bottom navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-5 items-center px-1"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-6 items-center px-0.5"
       >
         {navItems.map((item) => {
           const active = activeTab === item.id;
@@ -229,12 +243,19 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               key={item.id}
               type="button"
               onClick={() => navigateTo(item.id)}
-              className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
+              className={`relative min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 transition-colors ${
                 active ? 'text-[#0B1F3A]' : 'text-slate-500 hover:text-slate-800'
               }`}
             >
-              <span className={active ? 'text-[#0D9488]' : ''}>{item.icon}</span>
-              <span className={`text-[10px] tracking-tight ${active ? 'font-bold' : 'font-medium'}`}>
+              <span className={`relative ${active ? 'text-[#0D9488]' : ''}`}>
+                {item.icon}
+                {typeof item.badge === 'number' && item.badge > 0 && (
+                  <span className="absolute -top-1.5 -right-2 min-w-[15px] h-[15px] px-1 bg-[#0D9488] text-white text-[9px] font-bold rounded-full flex items-center justify-center tabular-nums">
+                    {item.badge > 9 ? '9+' : item.badge}
+                  </span>
+                )}
+              </span>
+              <span className={`text-[10px] tracking-tight truncate max-w-full ${active ? 'font-bold' : 'font-medium'}`}>
                 {item.label}
               </span>
             </button>

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ADMIN_USER,
   INITIAL_ANNOUNCEMENTS,
@@ -7,7 +7,6 @@ import {
   INITIAL_MEMORIES,
   INITIAL_MENTORS,
   INITIAL_MENTORSHIP_REQUESTS,
-  INITIAL_MESSAGES,
   INITIAL_NOTIFICATIONS,
   INITIAL_OPPORTUNITIES,
   INITIAL_OPPORTUNITY_APPLICATIONS,
@@ -24,6 +23,7 @@ import {
   ApplicationStatus,
   BatchItem,
   Connection,
+  Conversation,
   DepartmentItem,
   DirectMessage,
   EventItem,
@@ -31,6 +31,7 @@ import {
   Memory,
   MentorshipRequest,
   MentorshipStatus,
+  Message,
   NotificationItem,
   Opportunity,
   OpportunityApplication,
@@ -76,6 +77,12 @@ interface AppContextValue {
   announcements: Announcement[];
   reportedContent: ReportedContent[];
   messages: DirectMessage[];
+  conversations: Conversation[];
+  chatMessages: Message[];
+  activeConversationId: string | null;
+  onlineUserIds: string[];
+  unreadMessageCount: number;
+  chatConnectionState: 'connected' | 'connecting' | 'disconnected';
   smartMatchPrefs: SmartMatchPreferences;
   recentSearches: string[];
   globalSearchQuery: string;
@@ -93,6 +100,7 @@ interface AppContextValue {
   setDiscoverSubTab: (sub: DiscoverSubTab) => void;
   setCommunitySubTab: (sub: CommunitySubTab) => void;
   setProfileSubTab: (sub: ProfileSubTab) => void;
+  setActiveConversationId: (id: string | null) => void;
   navigateTo: (tab: MainTab, sub?: string) => void;
   setInspectedUserId: (id: string | null) => void;
   setNotificationsOpen: (open: boolean) => void;
@@ -114,7 +122,25 @@ interface AppContextValue {
   // Connections & Messaging
   sendConnectionRequest: (toUserId: string, note?: string) => void;
   respondConnectionRequest: (connId: string, accept: boolean) => void;
-  sendMessage: (toUserId: string, text: string) => void;
+  sendMessage: (
+    toUserId: string,
+    text: string
+  ) => Promise<{
+    ok: boolean;
+    safety?: { decision: 'WARNING' | 'BLOCKED'; title: string; message: string };
+    error?: string;
+  }>;
+  openChatWithUser: (peerId: string) => Promise<void>;
+  sendChatMessage: (
+    receiverId: string,
+    content: string,
+    conversationId?: string
+  ) => Promise<{
+    ok: boolean;
+    safety?: { decision: 'WARNING' | 'BLOCKED'; title: string; message: string };
+    error?: string;
+  }>;
+  markConversationRead: (conversationId: string) => Promise<void>;
 
   // Opportunities
   toggleSaveOpportunity: (oppId: string) => void;
@@ -143,6 +169,17 @@ interface AppContextValue {
 
   // Ask an Alum
   postQuestion: (title: string, description: string, category: Question['category'], isAnonymous: boolean) => void;
+  recommendAskAlumAnswers: (
+    title: string,
+    description: string,
+    category: Question['category']
+  ) => Promise<{
+    ok: boolean;
+    analysis?: { topic: string; intent: string; keywords: string[] };
+    recommendations?: Array<{ questionId: string; relevanceScore: number; matchReason: string }>;
+    error?: string;
+    code?: string;
+  }>;
   postAnswer: (questionId: string, body: string) => void;
   toggleUpvoteAnswer: (questionId: string, answerId: string) => void;
   toggleMarkHelpfulAnswer: (questionId: string, answerId: string) => void;
@@ -239,7 +276,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
   const [announcements, setAnnouncements] = useState<Announcement[]>(INITIAL_ANNOUNCEMENTS);
   const [reportedContent, setReportedContent] = useState<ReportedContent[]>(INITIAL_REPORTED_CONTENT);
-  const [messages, setMessages] = useState<DirectMessage[]>(INITIAL_MESSAGES);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [chatMessages, setChatMessages] = useState<Message[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [onlineUserIds, setOnlineUserIds] = useState<string[]>([]);
+  const [chatConnectionState, setChatConnectionState] = useState<'connected' | 'connecting' | 'disconnected'>('disconnected');
+
+  const chatTokenRef = useRef<string | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const activeTabRef = useRef<MainTab>('home');
+  const activeConvIdRef = useRef<string | null>(null);
+  const currentUserIdRef = useRef<string>('student-demo');
+  const isAuthenticatedRef = useRef<boolean>(false);
 
   const [activeTab, setActiveTab] = useState<MainTab>('home');
   const [discoverSubTab, setDiscoverSubTab] = useState<DiscoverSubTab>('match');
@@ -354,6 +402,228 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setRecentSearches((prev) => [trimmed, ...prev.filter((item) => item !== trimmed)].slice(0, 6));
   };
 
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
+
+  useEffect(() => {
+    activeConvIdRef.current = activeConversationId;
+  }, [activeConversationId]);
+
+  useEffect(() => {
+    currentUserIdRef.current = currentUserId;
+  }, [currentUserId]);
+
+  useEffect(() => {
+    isAuthenticatedRef.current = isAuthenticated;
+  }, [isAuthenticated]);
+
+  const messages = useMemo<DirectMessage[]>(() => {
+    return chatMessages.map((m) => ({
+      id: m.id,
+      fromId: m.senderId,
+      toId: m.receiverId,
+      text: m.content,
+      timestamp: new Date(m.sentAt).toLocaleTimeString([], {
+        hour: 'numeric',
+        minute: '2-digit',
+      }),
+    }));
+  }, [chatMessages]);
+
+  const unreadMessageCount = useMemo(() => {
+    return chatMessages.filter(
+      (m) => m.receiverId === currentUser.id && m.readStatus !== 'read'
+    ).length;
+  }, [chatMessages, currentUser.id]);
+
+  const closeChatSession = useCallback(() => {
+    chatTokenRef.current = null;
+    if (wsRef.current) {
+      try {
+        wsRef.current.close(1000, 'Session ended');
+      } catch {
+        // ignore close errors
+      }
+      wsRef.current = null;
+    }
+    setChatConnectionState('disconnected');
+    setConversations([]);
+    setChatMessages([]);
+    setActiveConversationId(null);
+    setOnlineUserIds([]);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (wsRef.current) {
+        try {
+          wsRef.current.close();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, []);
+
+  const markConversationRead = useCallback(async (conversationId: string) => {
+    const token = chatTokenRef.current;
+    if (!token || !conversationId) return;
+
+    const uid = currentUserIdRef.current;
+    setChatMessages((prev) =>
+      prev.map((m) =>
+        m.conversationId === conversationId && m.receiverId === uid && m.readStatus !== 'read'
+          ? { ...m, readStatus: 'read' }
+          : m
+      )
+    );
+
+    try {
+      await fetch(`/api/chat/conversations/${encodeURIComponent(conversationId)}/read`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+      });
+    } catch {
+      // ignore transient network errors
+    }
+  }, []);
+
+  const connectChatWebSocket = useCallback(
+    (token: string) => {
+      if (wsRef.current) {
+        try {
+          wsRef.current.close();
+        } catch {
+          // ignore
+        }
+      }
+      setChatConnectionState('connecting');
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${window.location.host}/ws/chat?token=${encodeURIComponent(token)}`);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (wsRef.current === ws) {
+          setChatConnectionState('connected');
+        }
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data as string) as {
+            type: string;
+            onlineUserIds?: string[];
+            conversation?: Conversation;
+            message?: Message;
+            conversationId?: string;
+            messageIds?: string[];
+          };
+
+          if (data.type === 'chat:presence' && Array.isArray(data.onlineUserIds)) {
+            setOnlineUserIds(data.onlineUserIds);
+            return;
+          }
+
+          if (data.type === 'chat:message' && data.conversation && data.message) {
+            const incomingConv = data.conversation;
+            const incomingMsg = data.message;
+
+            setConversations((prev) => {
+              const filtered = prev.filter((c) => c.id !== incomingConv.id);
+              return [incomingConv, ...filtered].sort(
+                (a, b) => Date.parse(b.lastMessageAt) - Date.parse(a.lastMessageAt)
+              );
+            });
+
+            setChatMessages((prev) => {
+              if (prev.some((m) => m.id === incomingMsg.id)) return prev;
+              return [...prev, incomingMsg];
+            });
+
+            if (
+              incomingMsg.receiverId === currentUserIdRef.current &&
+              incomingMsg.senderId !== currentUserIdRef.current &&
+              activeTabRef.current === 'messages' &&
+              activeConvIdRef.current === incomingMsg.conversationId
+            ) {
+              void markConversationRead(incomingMsg.conversationId);
+            }
+            return;
+          }
+
+          if (data.type === 'chat:read' && data.conversationId && Array.isArray(data.messageIds)) {
+            const readIds = new Set(data.messageIds);
+            setChatMessages((prev) =>
+              prev.map((m) =>
+                m.conversationId === data.conversationId && readIds.has(m.id)
+                  ? { ...m, readStatus: 'read' }
+                  : m
+              )
+            );
+          }
+        } catch {
+          // ignore malformed socket payloads
+        }
+      };
+
+      ws.onclose = () => {
+        if (wsRef.current === ws) {
+          setChatConnectionState('disconnected');
+          wsRef.current = null;
+          if (isAuthenticatedRef.current && chatTokenRef.current === token) {
+            setTimeout(() => {
+              if (isAuthenticatedRef.current && chatTokenRef.current === token) {
+                connectChatWebSocket(token);
+              }
+            }, 2500);
+          }
+        }
+      };
+    },
+    [markConversationRead]
+  );
+
+  const initChatSession = useCallback(
+    async (userId: string) => {
+      try {
+        const sessionRes = await fetch('/api/chat/session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId }),
+        });
+        if (!sessionRes.ok) {
+          setChatConnectionState('disconnected');
+          return;
+        }
+        const sessionData = (await sessionRes.json()) as { token: string };
+        chatTokenRef.current = sessionData.token;
+
+        const convRes = await fetch('/api/chat/conversations', {
+          headers: { Authorization: `Bearer ${sessionData.token}` },
+        });
+        if (convRes.ok) {
+          const payload = (await convRes.json()) as {
+            conversations: Conversation[];
+            messages: Message[];
+            onlineUserIds: string[];
+          };
+          setConversations(payload.conversations || []);
+          setChatMessages(payload.messages || []);
+          setOnlineUserIds(payload.onlineUserIds || []);
+        }
+
+        connectChatWebSocket(sessionData.token);
+      } catch {
+        setChatConnectionState('disconnected');
+      }
+    },
+    [connectChatWebSocket]
+  );
+
   const authenticateWithCredentials = async (
     identifier: string,
     password: string,
@@ -385,6 +655,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // ignore storage errors
     }
 
+    currentUserIdRef.current = match.userId;
+    isAuthenticatedRef.current = true;
     setCurrentUserId(match.userId);
     setIsAuthenticated(true);
     setShowAuthOnboarding(false);
@@ -392,6 +664,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setNotificationsOpen(false);
     setActiveTab(match.role === 'admin' ? 'profile' : 'home');
     setProfileSubTab(match.role === 'admin' ? 'admin' : 'overview');
+    void initChatSession(match.userId);
     try {
       window.history.pushState({ msgiAuthenticated: true }, '', window.location.pathname);
     } catch {
@@ -473,6 +746,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {
       // ignore storage/history errors
     }
+    isAuthenticatedRef.current = false;
+    closeChatSession();
     setIsAuthenticated(false);
     setShowAuthOnboarding(true);
     setCurrentUserId('student-demo');
@@ -485,6 +760,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updateCurrentUser = (patch: Partial<UserProfile>) => {
     setUsers((prev) => prev.map((u) => (u.id === currentUser.id ? { ...u, ...patch } : u)));
+    if (patch.privacy && typeof patch.privacy.allowDirectMessages === 'boolean' && chatTokenRef.current) {
+      void fetch('/api/chat/privacy', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${chatTokenRef.current}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ allowDirectMessages: patch.privacy.allowDirectMessages }),
+      }).catch(() => {});
+    }
     showToast('Profile updated');
   };
 
@@ -524,19 +809,151 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast(accept ? 'Connection accepted' : 'Connection declined', accept ? 'success' : 'info');
   };
 
-  const sendMessage = (toUserId: string, text: string) => {
-    if (!text.trim()) return;
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `msg-${Date.now()}`,
-        fromId: currentUser.id,
-        toId: toUserId,
-        text: text.trim(),
-        timestamp: 'Just now',
-      },
-    ]);
-    showToast('Message delivered');
+  const openChatWithUser = async (peerId: string) => {
+    const token = chatTokenRef.current;
+    if (!token) {
+      showToast('Messaging service requires an active sign-in session', 'warning');
+      return;
+    }
+    if (peerId === currentUser.id) {
+      showToast('You cannot open a direct chat with your own account', 'info');
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/chat/conversations', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ participantId: peerId }),
+      });
+
+      const payload = (await res.json()) as {
+        conversation?: Conversation;
+        messages?: Message[];
+        error?: string;
+      };
+
+      if (!res.ok || !payload.conversation) {
+        showToast(payload.error || 'Unable to start conversation', 'warning');
+        return;
+      }
+
+      const conv = payload.conversation;
+      const fetchedMsgs = payload.messages || [];
+
+      setConversations((prev) => {
+        const filtered = prev.filter((c) => c.id !== conv.id);
+        return [conv, ...filtered].sort(
+          (a, b) => Date.parse(b.lastMessageAt) - Date.parse(a.lastMessageAt)
+        );
+      });
+
+      setChatMessages((prev) => {
+        const existingIds = new Set(prev.map((m) => m.id));
+        const additions = fetchedMsgs.filter((m) => !existingIds.has(m.id));
+        return additions.length > 0 ? [...prev, ...additions] : prev;
+      });
+
+      setActiveConversationId(conv.id);
+      setInspectedUserId(null);
+      navigateTo('messages');
+      void markConversationRead(conv.id);
+    } catch {
+      showToast('Unable to reach messaging server', 'warning');
+    }
+  };
+
+  const sendChatMessage = async (
+    receiverId: string,
+    content: string,
+    conversationId?: string
+  ): Promise<{
+    ok: boolean;
+    safety?: { decision: 'WARNING' | 'BLOCKED'; title: string; message: string };
+    error?: string;
+  }> => {
+    const trimmed = content.trim();
+    if (!trimmed) return { ok: false, error: 'Message content cannot be empty.' };
+
+    const token = chatTokenRef.current;
+    if (!token) {
+      showToast('Messaging session is not connected', 'warning');
+      return { ok: false, error: 'Messaging session is not connected' };
+    }
+
+    try {
+      const res = await fetch('/api/chat/messages', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          conversationId,
+          receiverId,
+          senderId: currentUser.id,
+          content: trimmed,
+        }),
+      });
+
+      const payload = (await res.json()) as {
+        conversation?: Conversation;
+        message?: Message;
+        error?: string;
+        safety?: {
+          decision: 'WARNING' | 'BLOCKED';
+          title: string;
+          message: string;
+        };
+      };
+
+      if (!res.ok || !payload.conversation || !payload.message) {
+        if (payload.safety) {
+          return {
+            ok: false,
+            safety: payload.safety,
+            error: payload.error || payload.safety.message,
+          };
+        }
+        const errText = payload.error || 'Message failed to send';
+        showToast(errText, 'warning');
+        return { ok: false, error: errText };
+      }
+
+      const sentConv = payload.conversation;
+      const sentMsg = payload.message;
+
+      setConversations((prev) => {
+        const filtered = prev.filter((c) => c.id !== sentConv.id);
+        return [sentConv, ...filtered].sort(
+          (a, b) => Date.parse(b.lastMessageAt) - Date.parse(a.lastMessageAt)
+        );
+      });
+
+      setChatMessages((prev) => {
+        if (prev.some((m) => m.id === sentMsg.id)) return prev;
+        return [...prev, sentMsg];
+      });
+
+      setActiveConversationId(sentConv.id);
+      return { ok: true };
+    } catch {
+      const errText = 'Unable to reach messaging server';
+      showToast(errText, 'warning');
+      return { ok: false, error: errText };
+    }
+  };
+
+  const sendMessage = async (toUserId: string, text: string) => {
+    if (!text.trim()) return { ok: false, error: 'Message content cannot be empty.' };
+    const result = await sendChatMessage(toUserId, text);
+    if (result.ok) {
+      showToast('Message delivered');
+    }
+    return result;
   };
 
   const toggleSaveOpportunity = (oppId: string) => {
@@ -871,6 +1288,91 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast('Question posted to Ask an Alum');
   };
 
+  const recommendAskAlumAnswers = async (
+    title: string,
+    description: string,
+    category: Question['category']
+  ) => {
+    let token = chatTokenRef.current;
+    if (!token) {
+      try {
+        const sessionRes = await fetch('/api/chat/session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: currentUser.id }),
+        });
+        if (sessionRes.ok) {
+          const sessionJson = (await sessionRes.json()) as { token?: string };
+          if (sessionJson.token) {
+            token = sessionJson.token;
+            chatTokenRef.current = token;
+          }
+        }
+      } catch {
+        // handled below
+      }
+    }
+
+    if (!token) {
+      return {
+        ok: false,
+        code: 'AUTH_SESSION_UNAVAILABLE',
+        error: 'Unable to authenticate with the server for AI recommendation. You can still submit your question directly.',
+      };
+    }
+
+    const candidates = questions
+      .filter((q) => q.answers.length > 0)
+      .slice(0, 60)
+      .map((q) => ({
+        id: q.id,
+        title: q.title,
+        category: q.category,
+        description: q.description,
+        answerSummaries: q.answers.map((a) => a.body),
+      }));
+
+    try {
+      const res = await fetch('/api/qa/recommend', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ title, description, category, candidates }),
+      });
+
+      const payload = (await res.json()) as {
+        analysis?: { topic: string; intent: string; keywords: string[] };
+        recommendations?: Array<{ questionId: string; relevanceScore: number; matchReason: string }>;
+        error?: string;
+        code?: string;
+      };
+
+      if (!res.ok) {
+        return {
+          ok: false,
+          code: payload.code || 'AI_ERROR',
+          error:
+            payload.error ||
+            'AI answer recommendation is unavailable right now. You can still submit your question directly.',
+        };
+      }
+
+      return {
+        ok: true,
+        analysis: payload.analysis,
+        recommendations: payload.recommendations || [],
+      };
+    } catch {
+      return {
+        ok: false,
+        code: 'NETWORK_ERROR',
+        error: 'Unable to reach the AI recommendation service. You can still submit your question directly.',
+      };
+    }
+  };
+
   const postAnswer = (questionId: string, body: string) => {
     if (!body.trim()) return;
     const targetQ = questions.find((q) => q.id === questionId);
@@ -1154,7 +1656,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setNotifications(INITIAL_NOTIFICATIONS);
     setAnnouncements(INITIAL_ANNOUNCEMENTS);
     setReportedContent(INITIAL_REPORTED_CONTENT);
-    setMessages(INITIAL_MESSAGES);
+    void initChatSession(currentUser.id);
     showToast('Demo state restored to initial MSGI dataset');
   };
 
@@ -1182,6 +1684,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         announcements,
         reportedContent,
         messages,
+        conversations,
+        chatMessages,
+        activeConversationId,
+        onlineUserIds,
+        unreadMessageCount,
+        chatConnectionState,
         smartMatchPrefs,
         recentSearches,
         globalSearchQuery,
@@ -1196,6 +1704,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setDiscoverSubTab,
         setCommunitySubTab,
         setProfileSubTab,
+        setActiveConversationId,
         navigateTo,
         setInspectedUserId,
         setNotificationsOpen,
@@ -1210,6 +1719,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         sendConnectionRequest,
         respondConnectionRequest,
         sendMessage,
+        openChatWithUser,
+        sendChatMessage,
+        markConversationRead,
         toggleSaveOpportunity,
         applyToOpportunity,
         updateApplicationStatus,
@@ -1228,6 +1740,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         submitEventFeedback,
         addEventPhoto,
         postQuestion,
+        recommendAskAlumAnswers,
         postAnswer,
         toggleUpvoteAnswer,
         toggleMarkHelpfulAnswer,
